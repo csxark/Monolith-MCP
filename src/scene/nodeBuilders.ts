@@ -7,6 +7,7 @@ export interface ExplodedPart {
   object: THREE.Object3D;
   baseY: number;
   offsetY: number;
+  partGroup?: string;
 }
 
 export interface NodeVisualHandle {
@@ -69,8 +70,8 @@ function buildCompositeGeometry(
 ): { body: THREE.Group; explodedParts: ExplodedPart[]; portHeight: number; labelOffsetZ: number; shadowScale: number } {
   const body = new THREE.Group();
   const explodedParts: ExplodedPart[] = [];
-  const track = (obj: THREE.Object3D, offsetY: number) => {
-    explodedParts.push({ object: obj, baseY: obj.position.y, offsetY });
+  const track = (obj: THREE.Object3D, offsetY: number, partGroup?: ExplodedPart['partGroup']) => {
+    explodedParts.push({ object: obj, baseY: obj.position.y, offsetY, partGroup });
   };
 
   // Shared plinth slab helper
@@ -88,45 +89,45 @@ function buildCompositeGeometry(
     const tower = new THREE.Mesh(registerGeo(makeBeveledBlock(0.96, 1.55, 0.88, 0.1, 0.03)), mats.obsidian);
     tower.position.y = topY;
     body.add(tower);
-    track(tower, 0.25);
+    track(tower, 0.25, 'tower');
 
     // Secondary front alabaster bezel plate
     const bezel = new THREE.Mesh(registerGeo(makeBeveledBlock(0.76, 1.18, 0.12, 0.06, 0.02)), mats.alabaster);
     bezel.position.set(0, topY + 0.24, 0.43);
     body.add(bezel);
-    track(bezel, 0.48);
+    track(bezel, 0.48, 'bezel');
 
     // Recessed dark visor & optical glass
     const visorBack = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.56, 0.46, 0.04)), mats.charcoalMetal);
     visorBack.position.set(0, topY + 0.96, 0.51);
     body.add(visorBack);
-    track(visorBack, 0.62);
+    track(visorBack, 0.62, 'visor');
 
     const visorGlass = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.52, 0.42, 0.03)), mats.opticalGlass);
     visorGlass.position.set(0, topY + 0.96, 0.54);
     visorGlass.renderOrder = 2;
     body.add(visorGlass);
-    track(visorGlass, 0.78);
+    track(visorGlass, 0.78, 'visor');
 
     // Horizontal intake louver bars on lower bezel
     for (let i = 0; i < 4; i++) {
       const fin = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.52, 0.04, 0.045)), mats.graphite);
       fin.position.set(0, topY + 0.38 + i * 0.095, 0.51);
       body.add(fin);
-      track(fin, 0.48);
+      track(fin, 0.48, 'bezel');
     }
 
     // Crown brass rail & cap plate
     const crown = new THREE.Mesh(registerGeo(makeBeveledBlock(1.02, 0.09, 0.94, 0.1, 0.02)), mats.charcoalMetal);
     crown.position.y = topY + 1.61;
     body.add(crown);
-    track(crown, 0.95);
+    track(crown, 0.95, 'crown');
 
     const brassTrim = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.05, 0.05, 0.78, 16)), mats.warmBrass);
     brassTrim.rotation.z = Math.PI / 2;
     brassTrim.position.set(0, topY + 1.78, 0);
     body.add(brassTrim);
-    track(brassTrim, 1.25);
+    track(brassTrim, 1.25, 'brassRail');
 
     return { body, explodedParts, portHeight: 0.78, labelOffsetZ: 1.05, shadowScale: 1.85 };
   }
@@ -134,17 +135,17 @@ function buildCompositeGeometry(
   if (kind === 'router') {
     const topY = addPlinth(1.62, 1.62, 0.15);
 
-    // Lower beveled beige stone collar
+    // Lower beveled alabaster collar
     const baseRing = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.68, 0.76, 0.18, 28)), mats.alabaster);
     baseRing.position.y = topY + 0.09;
     body.add(baseRing);
-    track(baseRing, 0.2);
+    track(baseRing, 0.2, 'collar');
 
     // Central satin obsidian switching drum
     const core = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.46, 0.46, 0.88, 32)), mats.obsidian);
     core.position.y = topY + 0.62;
     body.add(core);
-    track(core, 0.52);
+    track(core, 0.52, 'core');
 
     // Three precision brass switching rings
     for (let i = 0; i < 3; i++) {
@@ -152,10 +153,10 @@ function buildCompositeGeometry(
       ring.rotation.x = Math.PI / 2;
       ring.position.y = topY + 0.34 + i * 0.28;
       body.add(ring);
-      track(ring, 0.45 + i * 0.24);
+      track(ring, 0.45 + i * 0.24, 'rings');
     }
 
-    // Radial conduit port bosses (6)
+    // Radial conduit port bosses (6) — stay with the core drum as one piece
     const portGeo = registerGeo(new THREE.CylinderGeometry(0.07, 0.08, 0.16, 12));
     for (let i = 0; i < 6; i++) {
       const angle = (i / 6) * Math.PI * 2;
@@ -164,20 +165,21 @@ function buildCompositeGeometry(
       boss.rotation.y = -angle;
       boss.position.set(Math.cos(angle) * 0.5, topY + 0.48, Math.sin(angle) * 0.5);
       body.add(boss);
-      track(boss, 0.52);
+      track(boss, 0.52, 'core');
     }
 
-    // Top optical dome & cap ring
+    // Top cover plate
     const cap = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.56, 0.56, 0.1, 32)), mats.alabaster);
     cap.position.y = topY + 1.11;
     body.add(cap);
-    track(cap, 1.05);
+    track(cap, 1.05, 'cap');
 
+    // Top optical lens
     const glassCap = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.32, 0.36, 0.09, 24)), mats.opticalGlass);
     glassCap.position.y = topY + 1.2;
     glassCap.renderOrder = 2;
     body.add(glassCap);
-    track(glassCap, 1.32);
+    track(glassCap, 1.32, 'lens');
 
     return { body, explodedParts, portHeight: 0.68, labelOffsetZ: 1.18, shadowScale: 2.15 };
   }
@@ -189,26 +191,26 @@ function buildCompositeGeometry(
     const chassis = new THREE.Mesh(registerGeo(makeBeveledBlock(1.26, 0.96, 0.84, 0.08, 0.03)), mats.charcoalMetal);
     chassis.position.y = topY;
     body.add(chassis);
-    track(chassis, 0.2);
+    track(chassis, 0.2, 'chassis');
 
     // 4 stacked alabaster hot-swap tool blades
     for (let i = 0; i < 4; i++) {
       const blade = new THREE.Mesh(registerGeo(makeBeveledBlock(1.06, 0.13, 0.72, 0.04, 0.015)), i % 2 === 0 ? mats.alabaster : mats.beigeStone);
       blade.position.set(0, topY + 0.11 + i * 0.21, 0.09);
       body.add(blade);
-      track(blade, 0.35 + i * 0.22);
+      track(blade, 0.35 + i * 0.22, `blade${i}`);
 
       // Tiny recessed brass handle per blade
       const handle = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.24, 0.03, 0.05)), mats.warmBrass);
       handle.position.set(0.28, topY + 0.19 + i * 0.21, 0.48);
       body.add(handle);
-      track(handle, 0.35 + i * 0.22);
+      track(handle, 0.35 + i * 0.22, `blade${i}`);
 
       // Minimal obsidian slot bar
       const slot = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.32, 0.035, 0.03)), mats.obsidian);
       slot.position.set(-0.22, topY + 0.19 + i * 0.21, 0.47);
       body.add(slot);
-      track(slot, 0.35 + i * 0.22);
+      track(slot, 0.35 + i * 0.22, `blade${i}`);
     }
 
     // Top handle arch bars
@@ -218,7 +220,7 @@ function buildCompositeGeometry(
       rail.rotation.x = Math.PI / 2;
       rail.position.set(side, topY + 1.11, 0);
       body.add(rail);
-      track(rail, 1.18);
+      track(rail, 1.18, 'rails');
     }
 
     return { body, explodedParts, portHeight: 0.62, labelOffsetZ: 0.96, shadowScale: 1.9 };
@@ -240,14 +242,14 @@ function buildCompositeGeometry(
     const silo = new THREE.Mesh(registerGeo(new THREE.LatheGeometry(pts, 28)), mats.alabaster);
     silo.position.y = topY;
     body.add(silo);
-    track(silo, 0.35);
+    track(silo, 0.35, 'silo');
 
     // Stacked obsidian compression bands
     for (let i = 0; i < 3; i++) {
       const band = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.505, 0.505, 0.085, 28)), mats.obsidian);
       band.position.y = topY + 0.25 + i * 0.31;
       body.add(band);
-      track(band, 0.28 + i * 0.26);
+      track(band, 0.28 + i * 0.26, `band${i}`);
     }
 
     // Recessed vertical glass sight window
@@ -255,13 +257,13 @@ function buildCompositeGeometry(
     slit.position.set(0, topY + 0.56, 0.47);
     slit.renderOrder = 2;
     body.add(slit);
-    track(slit, 0.56);
+    track(slit, 0.56, 'slit');
 
     // Top brass pressure cap
     const cap = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.19, 0.22, 0.09, 20)), mats.warmBrass);
     cap.position.y = topY + 1.28;
     body.add(cap);
-    track(cap, 1.05);
+    track(cap, 1.05, 'cap');
 
     return { body, explodedParts, portHeight: 0.65, labelOffsetZ: 1.02, shadowScale: 1.75 };
   }
@@ -273,7 +275,7 @@ function buildCompositeGeometry(
     const spine = new THREE.Mesh(registerGeo(makeBeveledBlock(0.92, 0.72, 0.66, 0.06, 0.025)), mats.obsidian);
     spine.position.set(0, topY, -0.06);
     body.add(spine);
-    track(spine, 0.22);
+    track(spine, 0.22, 'spine');
 
     // Stepped angled ivory index plates representing prompt templates
     for (let i = 0; i < 3; i++) {
@@ -281,14 +283,14 @@ function buildCompositeGeometry(
       card.position.set(0, topY + 0.78 + i * 0.16, -0.02 + i * 0.07);
       card.rotation.x = 0.22;
       body.add(card);
-      track(card, 0.5 + i * 0.28);
+      track(card, 0.5 + i * 0.28, `card${i}`);
     }
 
     // Brass binding clasp bar
     const clasp = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.94, 0.06, 0.08)), mats.warmBrass);
     clasp.position.set(0, topY + 0.74, 0.28);
     body.add(clasp);
-    track(clasp, 0.72);
+    track(clasp, 0.72, 'clasp');
 
     return { body, explodedParts, portHeight: 0.58, labelOffsetZ: 0.98, shadowScale: 1.7 };
   }
@@ -301,26 +303,26 @@ function buildCompositeGeometry(
       const pillar = new THREE.Mesh(registerGeo(makeBeveledBlock(0.26, 1.12, 0.62, 0.05, 0.02)), mats.obsidian);
       pillar.position.set(side, topY, 0);
       body.add(pillar);
-      track(pillar, 0.28);
+      track(pillar, 0.28, 'pillars');
 
       const collar = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.32, 0.08, 0.68)), mats.warmBrass);
       collar.position.set(side, topY + 0.52, 0);
       body.add(collar);
-      track(collar, 0.52);
+      track(collar, 0.52, 'collars');
     }
 
     // Overhead alabaster lintel bridge
     const lintel = new THREE.Mesh(registerGeo(makeBeveledBlock(1.22, 0.22, 0.72, 0.06, 0.025)), mats.alabaster);
     lintel.position.y = topY + 1.16;
     body.add(lintel);
-    track(lintel, 0.92);
+    track(lintel, 0.92, 'lintel');
 
     // Central translucent framing pane
     const pane = new THREE.Mesh(registerGeo(new THREE.BoxGeometry(0.54, 0.96, 0.07)), mats.opticalGlass);
     pane.position.set(0, topY + 0.58, 0);
     pane.renderOrder = 2;
     body.add(pane);
-    track(pane, 0.65);
+    track(pane, 0.65, 'pane');
 
     return { body, explodedParts, portHeight: 0.66, labelOffsetZ: 0.96, shadowScale: 1.85 };
   }
@@ -332,27 +334,28 @@ function buildCompositeGeometry(
     const pylon = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.46, 0.54, 1.18, 8)), mats.alabaster);
     pylon.position.y = topY + 0.59;
     body.add(pylon);
-    track(pylon, 0.34);
+    track(pylon, 0.34, 'pylon');
 
     // Precision black horizontal baffle collars
-    for (const hOff of [0.22, 0.96]) {
+    const baffleNames = ['baffleBot', 'baffleTop'];
+    [0.22, 0.96].forEach((hOff, idx) => {
       const baffle = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.56, 0.56, 0.1, 8)), mats.obsidian);
       baffle.position.y = topY + hOff;
       body.add(baffle);
-      track(baffle, hOff + 0.12);
-    }
+      track(baffle, hOff + 0.12, baffleNames[idx]);
+    });
 
     // Central dark policy ring and brass sensor lens
     const ring = new THREE.Mesh(registerGeo(new THREE.TorusGeometry(0.51, 0.036, 12, 24)), mats.warmBrass);
     ring.rotation.x = Math.PI / 2;
     ring.position.y = topY + 0.59;
     body.add(ring);
-    track(ring, 0.62);
+    track(ring, 0.62, 'ring');
 
     const cap = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.28, 0.44, 0.16, 8)), mats.charcoalMetal);
     cap.position.y = topY + 1.26;
     body.add(cap);
-    track(cap, 1.12);
+    track(cap, 1.12, 'cap');
 
     return { body, explodedParts, portHeight: 0.66, labelOffsetZ: 1.04, shadowScale: 1.82 };
   }
@@ -628,27 +631,27 @@ function buildCompositeGeometry(
     strut.rotation.z = Math.cos(angle) * 0.22;
     strut.rotation.x = -Math.sin(angle) * 0.22;
     body.add(strut);
-    track(strut, 0.22);
+    track(strut, 0.22, 'struts');
   }
 
   // Central plumb bob column
   const plumb = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.06, 0.09, 1.16, 16)), mats.alabaster);
   plumb.position.y = topY + 0.62;
   body.add(plumb);
-  track(plumb, 0.45);
+  track(plumb, 0.45, 'plumb');
 
   // Horizontal precision brass reticle ring
   const reticle = new THREE.Mesh(registerGeo(new THREE.TorusGeometry(0.46, 0.032, 12, 36)), mats.warmBrass);
   reticle.rotation.x = Math.PI / 2;
   reticle.position.y = topY + 1.2;
   body.add(reticle);
-  track(reticle, 0.92);
+  track(reticle, 0.92, 'reticle');
 
   // Obsidian top calibration disc
   const disc = new THREE.Mesh(registerGeo(new THREE.CylinderGeometry(0.24, 0.24, 0.08, 24)), mats.obsidian);
   disc.position.y = topY + 1.22;
   body.add(disc);
-  track(disc, 1.18);
+  track(disc, 1.18, 'disc');
 
   return { body, explodedParts, portHeight: 0.72, labelOffsetZ: 1.04, shadowScale: 1.8 };
 }

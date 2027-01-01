@@ -6,6 +6,17 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import type { ActivePacket, CameraPresetId, InteractionMode, McpLink, McpNode, McpNodeKind } from '../core/types';
 import { clampPlaygroundCoord } from '../core/mcpEngine';
 import { createMcpMaterialLibrary } from './materials';
+import { createHeroWordmark, type HeroWordmarkHandle } from './heroWordmark';
+import { createHeroBokehLayer, type HeroBokehHandle } from './heroBokeh';
+import {
+  evaluateHeroTimeline,
+  evaluatePartWithinPhase,
+  getExplodedLayoutMode,
+  HERO_COMPONENT_SPECS,
+  type ExplodedGalleryMeta,
+  type ProjectedComponentOverlay,
+  type ProjectedExplodedPartOverlay,
+} from './heroExploded';
 import { createNodeVisual, type NodeVisualHandle } from './nodeBuilders';
 import { createPlinthColorTexture } from './textures';
 
@@ -31,6 +42,9 @@ export interface McpSceneCanvasProps {
   connectSourceId?: string | null;
   showLabels?: boolean;
   isLandingHero?: boolean;
+  scrollProgressRef?: React.MutableRefObject<number>;
+  forceStaticExploded?: boolean;
+  staticGalleryPage?: number;
   onSelectNode?: (nodeId: string | null, additive?: boolean) => void;
   onMoveNode?: (nodeId: string, pos: { x: number; z: number }) => void;
   onConnectNode?: (targetNodeId: string) => void;
@@ -46,12 +60,40 @@ const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; ta
 };
 
 const LANDING_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; target: [number, number, number] }> = {
-  overview: { pos: [7.6, 6.9, 14.8], target: [-2.4, 0.55, 0.2] },
-  front: { pos: [-1.5, 4.0, 14.2], target: [-1.5, 0.8, 0] },
-  top: { pos: [-1.2, 17.5, 0.6], target: [-1.2, 0, 0] },
-  detail: { pos: [3.2, 3.0, 4.6], target: [0.0, 0.85, 0] },
-  focus: { pos: [3.2, 3.0, 4.6], target: [0.0, 0.85, 0] },
+  overview: { pos: [3.2, 8.2, 16.5], target: [0.0, 2.2, 0.2] },
+  front: { pos: [0.0, 4.2, 18.0], target: [0.0, 2.1, 0] },
+  top: { pos: [0.0, 22.0, 0.8], target: [0.0, 0, -1.6] },
+  detail: { pos: [3.6, 3.3, 5.2], target: [0.0, 1.0, 0] },
+  focus: { pos: [3.6, 3.3, 5.2], target: [0.0, 1.0, 0] },
 };
+
+function computeLandingOverview(aspect: number): { pos: [number, number, number]; target: [number, number, number] } {
+  const safeAspect = Math.max(0.42, Math.min(2.6, aspect));
+  // Guarantee full cluster width (~13.2 units including side margin) fits inside horizontal FOV (vertical FOV = 36deg)
+  const minDistForWidth = 6.9 / (Math.tan(THREE.MathUtils.degToRad(18)) * safeAspect);
+  const dist = safeAspect < 1.0
+    ? Math.max(19.5, Math.min(44, minDistForWidth))
+    : Math.max(15.2, Math.min(22, minDistForWidth * 1.12));
+
+  // Position product cleanly in the lower half of the stage so huge architectural type sits on the wall behind it
+  // with the highest point of the product overlapping ~16% of the letters' height.
+  const visibleHalfHeight = dist * Math.tan(THREE.MathUtils.degToRad(18));
+  const targetY = safeAspect < 0.72
+    ? visibleHalfHeight * 0.28
+    : safeAspect < 1.0
+      ? visibleHalfHeight * 0.27
+      : visibleHalfHeight * 0.24;
+
+  const angleAzimuth = safeAspect < 0.85 ? 0.14 : 0.18;
+  const elevY = dist * (safeAspect < 0.85 ? 0.36 : 0.32);
+  const posX = Math.sin(angleAzimuth) * dist;
+  const posZ = Math.cos(angleAzimuth) * dist;
+
+  return {
+    pos: [posX, elevY, posZ],
+    target: [0.0, targetY, 0.0],
+  };
+}
 
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _raycaster = new THREE.Raycaster();
@@ -96,6 +138,9 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
   connectSourceId = null,
   showLabels = true,
   isLandingHero = false,
+  scrollProgressRef,
+  forceStaticExploded = false,
+  staticGalleryPage = 0,
   onSelectNode,
   onMoveNode,
   onConnectNode,
@@ -122,6 +167,9 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     connectSourceId,
     showLabels,
     isLandingHero,
+    scrollProgressRef,
+    forceStaticExploded,
+    staticGalleryPage,
     onSelectNode,
     onMoveNode,
     onConnectNode,
@@ -143,6 +191,9 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     connectSourceId,
     showLabels,
     isLandingHero,
+    scrollProgressRef,
+    forceStaticExploded,
+    staticGalleryPage,
     onSelectNode,
     onMoveNode,
     onConnectNode,
@@ -194,83 +245,109 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     mount.innerHTML = '';
     mount.appendChild(renderer.domElement);
 
+    const isHero = propsRef.current.isLandingHero;
     const scene = new THREE.Scene();
-    const bgHex = '#E9E1D3';
+    const bgHex = isHero ? '#0C0B0A' : '#E9E1D3';
     scene.background = new THREE.Color(bgHex);
-    scene.fog = new THREE.Fog(bgHex, 24, 58);
+    renderer.setClearColor(bgHex, 1);
+    scene.fog = new THREE.Fog(bgHex, isHero ? 56 : 24, isHero ? 120 : 58);
 
-    // Zero-dependency studio PBR reflections (balanced intensity to preserve sculptural shadow contrast)
+    // Zero-dependency studio PBR reflections (restrained on low-key hero so shadow side stays deep)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.55;
+    scene.environmentIntensity = isHero ? 0.22 : 0.55;
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(36, width / height, 0.2, 120);
-    const presetMap = propsRef.current.isLandingHero ? LANDING_PRESETS : CAMERA_PRESETS;
-    const initialCam = presetMap[propsRef.current.cameraPreset];
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.2, 160);
+    const initialCam = isHero
+      ? (propsRef.current.cameraPreset === 'overview' ? computeLandingOverview(width / height) : LANDING_PRESETS[propsRef.current.cameraPreset])
+      : CAMERA_PRESETS[propsRef.current.cameraPreset];
     camera.position.set(...initialCam.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
     controls.minDistance = 4.2;
-    controls.maxDistance = 30;
+    controls.maxDistance = isHero ? 56 : 30;
     controls.maxPolarAngle = Math.PI / 2 - 0.06;
     controls.minPolarAngle = 0.12;
     controls.target.set(...initialCam.target);
     controls.autoRotate = false;
     controls.update();
 
-    // Balanced 3-point warm/cool architectural studio lighting rig
-    const hemiLight = new THREE.HemisphereLight(0xf3f6fb, 0xb9aa92, 0.58);
-    hemiLight.position.set(0, 24, 0);
-    scene.add(hemiLight);
+    if (isHero) {
+      // Low-key chiaroscuro studio lighting: ONE warm key light from upper left, deep shadow on right
+      const hemiLight = new THREE.HemisphereLight(0xffe8c8, 0x100d0a, 0.16);
+      hemiLight.position.set(0, 24, 0);
+      scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.25);
-    keyLight.position.set(11, 16, 9);
-    keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
-    keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 42;
-    const d = 10;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.025;
-    scene.add(keyLight);
+      const keyLight = new THREE.DirectionalLight(0xffcf9b, isSoftwareGl ? 2.15 : 2.55);
+      keyLight.position.set(-12, 14, 9);
+      keyLight.castShadow = !isSoftwareGl;
+      keyLight.shadow.mapSize.width = 2048;
+      keyLight.shadow.mapSize.height = 2048;
+      keyLight.shadow.camera.near = 2;
+      keyLight.shadow.camera.far = 48;
+      const d = 11;
+      keyLight.shadow.camera.left = -d;
+      keyLight.shadow.camera.right = d;
+      keyLight.shadow.camera.top = d;
+      keyLight.shadow.camera.bottom = -d;
+      keyLight.shadow.bias = -0.0004;
+      keyLight.shadow.normalBias = 0.025;
+      scene.add(keyLight);
+    } else {
+      // Balanced 3-point warm/cool architectural studio lighting rig
+      const hemiLight = new THREE.HemisphereLight(0xf3f6fb, 0xb9aa92, 0.58);
+      hemiLight.position.set(0, 24, 0);
+      scene.add(hemiLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdce4f0, 0.58);
-    rimLight.position.set(-10, 9, -11);
-    scene.add(rimLight);
+      const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.25);
+      keyLight.position.set(11, 16, 9);
+      keyLight.castShadow = !isSoftwareGl;
+      keyLight.shadow.mapSize.width = 1024;
+      keyLight.shadow.mapSize.height = 1024;
+      keyLight.shadow.camera.near = 2;
+      keyLight.shadow.camera.far = 42;
+      const d = 10;
+      keyLight.shadow.camera.left = -d;
+      keyLight.shadow.camera.right = d;
+      keyLight.shadow.camera.top = d;
+      keyLight.shadow.camera.bottom = -d;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.025;
+      scene.add(keyLight);
 
-    if (!isSoftwareGl) {
-      RectAreaLightUniformsLib.init();
-      const softbox = new THREE.RectAreaLight(0xfff7ec, 1.8, 12, 5);
-      softbox.position.set(-7, 9, 8);
-      softbox.lookAt(0, 0.8, 0);
-      scene.add(softbox);
+      const rimLight = new THREE.DirectionalLight(0xdce4f0, 0.58);
+      rimLight.position.set(-10, 9, -11);
+      scene.add(rimLight);
+
+      if (!isSoftwareGl) {
+        RectAreaLightUniformsLib.init();
+        const softbox = new THREE.RectAreaLight(0xfff7ec, 1.8, 12, 5);
+        softbox.position.set(-7, 9, 8);
+        softbox.lookAt(0, 0.8, 0);
+        scene.add(softbox);
+      }
     }
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const mats = createMcpMaterialLibrary(isSoftwareGl);
 
-    // Wide seamless horizon floor below the architectural plinth
-    const infiniteFloorGeo = new THREE.PlaneGeometry(140, 140);
+    // Wide seamless horizon floor (ultra-matte low-key charcoal on hero, warm stone beneath studio plinth)
+    const infiniteFloorGeo = new THREE.PlaneGeometry(200, 200);
     const infiniteFloorMat = new THREE.MeshStandardMaterial({
-      color: 0xe6decb,
-      roughness: 0.96,
+      color: isHero ? 0x0f0d0b : 0xe6decb,
+      roughness: isHero ? 1.0 : 0.96,
       metalness: 0.0,
     });
     const infiniteFloor = new THREE.Mesh(infiniteFloorGeo, infiniteFloorMat);
     infiniteFloor.rotation.x = -Math.PI / 2;
-    infiniteFloor.position.y = -0.34;
+    infiniteFloor.position.y = isHero ? 0 : -0.34;
     infiniteFloor.receiveShadow = true;
     scene.add(infiniteFloor);
 
-    // Architectural stepped travertine-beige drafting plinth
+    // Architectural stepped travertine-beige drafting plinth (hidden on full-bleed hero for zero edges)
     const plinthTex = createPlinthColorTexture(maxAniso);
     const plinthMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -282,12 +359,14 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     const plinth = new THREE.Mesh(plinthGeo, plinthMat);
     plinth.position.y = -0.17;
     plinth.receiveShadow = true;
+    plinth.visible = !isHero;
     scene.add(plinth);
 
     // Thin black recessed perimeter shadow border around plinth
     const borderFrameGeo = new THREE.BoxGeometry(16.64, 0.08, 16.64);
     const borderFrame = new THREE.Mesh(borderFrameGeo, mats.obsidian);
     borderFrame.position.y = -0.31;
+    borderFrame.visible = !isHero;
     scene.add(borderFrame);
 
     // Drop target reticle (shown while dragging a component from shelf)
@@ -310,9 +389,146 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     const nodesGroup = new THREE.Group();
     const linksGroup = new THREE.Group();
     const packetsGroup = new THREE.Group();
+    const wordmarkContainer = new THREE.Group();
+    scene.add(wordmarkContainer);
     scene.add(nodesGroup);
     scene.add(linksGroup);
     scene.add(packetsGroup);
+
+    const heroBokeh: HeroBokehHandle | null = isHero ? createHeroBokehLayer() : null;
+    if (heroBokeh) {
+      wordmarkContainer.add(heroBokeh.group);
+    }
+
+    let heroWordmarkHandle: HeroWordmarkHandle | null = null;
+    let heroWordmarkMode: 'single' | 'stacked' | null = null;
+    let heroParallaxActive = false;
+    let baseWordmarkPos = new THREE.Vector3();
+    let baseHeroCamPos = camera.position.clone();
+    let baseHeroTarget = controls.target.clone();
+    let parallaxTarget = { x: 0, y: 0, scroll: 0 };
+    let parallaxCurrent = { x: 0, y: 0, scroll: 0 };
+    const _wmBox = new THREE.Box3();
+    const _wmCorner = new THREE.Vector3();
+    const _wmCamForward = new THREE.Vector3();
+    const _wmForwardXZ = new THREE.Vector3();
+    const _wmWorldPos = new THREE.Vector3();
+    const _wmProj = new THREE.Vector3();
+
+    function layoutHeroWordmark() {
+      if (!isHero) {
+        wordmarkContainer.visible = false;
+        return;
+      }
+      const preset = propsRef.current.cameraPreset;
+      if (preset !== 'overview' && preset !== 'front') {
+        wordmarkContainer.visible = false;
+        return;
+      }
+      wordmarkContainer.visible = true;
+
+      const aspect = Math.max(0.42, camera.aspect);
+      const nextMode: 'single' | 'stacked' = aspect < 0.92 ? 'stacked' : 'single';
+      if (heroWordmarkMode !== nextMode || !heroWordmarkHandle) {
+        if (heroWordmarkHandle) {
+          wordmarkContainer.remove(heroWordmarkHandle.group);
+          heroWordmarkHandle.dispose();
+        }
+        heroWordmarkHandle = createHeroWordmark(nextMode);
+        heroWordmarkMode = nextMode;
+        wordmarkContainer.add(heroWordmarkHandle.group);
+      }
+
+      camera.updateMatrixWorld(true);
+      camera.getWorldDirection(_wmCamForward);
+      _wmForwardXZ.set(_wmCamForward.x, 0, _wmCamForward.z);
+      if (_wmForwardXZ.lengthSq() < 1e-4) _wmForwardXZ.set(0, 0, -1);
+      _wmForwardXZ.normalize();
+
+      // Place wall wordmark strictly behind the farthest node (MCP Inspector at z = -3.5)
+      const wallDistBehindOrigin = 5.6;
+      const wallX = _wmForwardXZ.x * wallDistBehindOrigin;
+      const wallZ = _wmForwardXZ.z * wallDistBehindOrigin;
+
+      wordmarkContainer.position.set(wallX, 0, wallZ);
+      wordmarkContainer.rotation.set(0, Math.atan2(camera.position.x - wallX, camera.position.z - wallZ), 0);
+
+      // Compute exact visible viewport width at the wall plane so letters fill almost the full width with balanced margins
+      _wmWorldPos.set(wallX, controls.target.y, wallZ);
+      const depthToWall = Math.max(6, _wmWorldPos.sub(camera.position).dot(_wmCamForward));
+      const halfFovRad = THREE.MathUtils.degToRad(camera.fov * 0.5);
+      const visibleWidthAtWall = 2 * depthToWall * Math.tan(halfFovRad) * camera.aspect;
+      const fillRatio = nextMode === 'stacked' ? 0.85 : 0.87;
+      let scale = (visibleWidthAtWall * fillRatio) / heroWordmarkHandle.width;
+
+      // Measure actual highest screen-space peak (top-center of each node, avoiding skewed AABB corner inflation)
+      let clusterTopNdcY = -1;
+      nodesGroup.updateMatrixWorld(true);
+      for (const h of nodeHandles.values()) {
+        _wmBox.setFromObject(h.group);
+        _wmCorner.set(
+          (_wmBox.min.x + _wmBox.max.x) * 0.5,
+          _wmBox.max.y,
+          (_wmBox.min.z + _wmBox.max.z) * 0.5,
+        );
+        _wmCorner.project(camera);
+        if (_wmCorner.y > clusterTopNdcY) clusterTopNdcY = _wmCorner.y;
+      }
+      if (clusterTopNdcY < -0.9) clusterTopNdcY = 0.05;
+
+      // Keep top of letters cleanly below the transparent top nav bar
+      const maxTopNdcY = nextMode === 'stacked' ? 0.72 : 0.74;
+      // Highest point of the product visibly stands in front of ~15-18% of the letters' height
+      const overlapFraction = nextMode === 'stacked' ? 0.16 : 0.21;
+
+      // Iterative solver for exact world Y so the highest point of the product covers the target fraction of letter height
+      const projectEdgeY = (yWorld: number, localH: number) => {
+        _wmProj.set(wallX, yWorld + localH, wallZ).project(camera);
+        return _wmProj.y;
+      };
+
+      const computeWordmarkY = (s: number) => {
+        const localH = heroWordmarkHandle!.height * s;
+        let yLow = -6;
+        let yHigh = 24;
+        for (let i = 0; i < 18; i++) {
+          const mid = (yLow + yHigh) * 0.5;
+          const ndcBot = projectEdgeY(mid, 0);
+          const ndcTop = projectEdgeY(mid, localH);
+          const currentOverlap = (clusterTopNdcY - ndcBot) / Math.max(0.001, ndcTop - ndcBot);
+          if (currentOverlap > overlapFraction) {
+            yLow = mid;
+          } else {
+            yHigh = mid;
+          }
+        }
+        return (yLow + yHigh) * 0.5;
+      };
+
+      let finalY = computeWordmarkY(scale);
+      let topNdc = projectEdgeY(finalY, heroWordmarkHandle.height * scale);
+      // If letters would rise under the top header bar, gently reduce scale (keeping bottom occlusion ratio intact)
+      if (topNdc > maxTopNdcY) {
+        const availNdc = Math.max(0.24, maxTopNdcY - clusterTopNdcY);
+        const targetSpanNdc = availNdc / (1 - overlapFraction);
+        const curSpanNdc = Math.max(0.05, topNdc - projectEdgeY(finalY, 0));
+        scale *= Math.min(1, targetSpanNdc / curSpanNdc);
+        finalY = computeWordmarkY(scale);
+      }
+
+      heroWordmarkHandle.group.scale.setScalar(scale);
+      wordmarkContainer.position.y = finalY;
+      baseWordmarkPos.set(wallX, finalY, wallZ);
+      baseHeroCamPos.copy(camera.position);
+      baseHeroTarget.copy(controls.target);
+
+      if (heroBokeh) {
+        const visibleHeightAtWall = 2 * depthToWall * Math.tan(halfFovRad);
+        const wallCenterLocalY = controls.target.y - finalY + visibleHeightAtWall * 0.08;
+        heroBokeh.layout(visibleWidthAtWall, visibleHeightAtWall, wallCenterLocalY);
+      }
+      heroParallaxActive = preset === 'overview';
+    }
 
     const nodeHandles = new Map<string, NodeVisualHandle>();
     const linkMeshes: Array<{ mesh: THREE.Mesh; geo: THREE.TubeGeometry; curve: THREE.QuadraticBezierCurve3; sourceId: string; targetId: string }> = [];
@@ -538,6 +754,265 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
         }
       }
 
+      // Direct 1:1 scroll camera move + all-8 exploded hardware gallery + soft mouse parallax on hero
+      const prefersReducedMotion =
+        typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const staticOpen = isHero && (propsRef.current.forceStaticExploded || prefersReducedMotion);
+      const rawScrollP =
+        isHero && !staticOpen && propsRef.current.scrollProgressRef
+          ? Math.max(0, Math.min(1, propsRef.current.scrollProgressRef.current))
+          : 0;
+
+      if (isHero && (heroParallaxActive || staticOpen) && !cameraGoal) {
+        const w = Math.max(1, mount?.clientWidth ?? renderer.domElement.clientWidth);
+        const h = Math.max(1, mount?.clientHeight ?? renderer.domElement.clientHeight);
+        const viewportW = typeof window !== 'undefined' ? window.innerWidth : w;
+        const layoutMode = getExplodedLayoutMode(viewportW);
+        const tl = evaluateHeroTimeline(rawScrollP, layoutMode, staticOpen, propsRef.current.staticGalleryPage);
+        const isPhoneLike = camera.aspect < 0.92;
+
+        if (!staticOpen) {
+          const dx = parallaxTarget.x - parallaxCurrent.x;
+          const dy = parallaxTarget.y - parallaxCurrent.y;
+          if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
+            const dampSpeed = 3.2;
+            parallaxCurrent.x = THREE.MathUtils.damp(parallaxCurrent.x, parallaxTarget.x, dampSpeed, dt);
+            parallaxCurrent.y = THREE.MathUtils.damp(parallaxCurrent.y, parallaxTarget.y, dampSpeed, dt);
+            needsMore = true;
+          }
+        } else {
+          parallaxCurrent.x = 0;
+          parallaxCurrent.y = 0;
+        }
+
+        // Phase 1 close-up destination
+        const closePosX = isPhoneLike ? 0.95 : 1.25;
+        const closePosY = isPhoneLike ? 3.15 : 3.35;
+        const closePosZ = isPhoneLike ? 11.4 : 9.2;
+        const closeTgtX = 0.0;
+        const closeTgtY = isPhoneLike ? 1.65 : 1.52;
+        const closeTgtZ = isPhoneLike ? -0.65 : -0.55;
+
+        // Phase 2-5 exploded gallery camera destination tuned per layout mode
+        const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(18));
+        const safeAspect = Math.max(0.42, camera.aspect);
+        let galleryPosX = 0.0;
+        let galleryPosY = 5.25;
+        let galleryPosZ = 18.0;
+        let galleryTgtX = 0.0;
+        let galleryTgtY = 4.75;
+        let galleryTgtZ = 0.0;
+
+        if (layoutMode === 'matrix4x2') {
+          const distH = 6.25 / tanHalfFov;
+          const distW = 11.4 / (tanHalfFov * safeAspect);
+          galleryPosX = 0.0;
+          galleryPosY = 5.55;
+          galleryPosZ = Math.max(distH, distW);
+          galleryTgtY = 5.05;
+        } else if (layoutMode === 'paged2x2') {
+          const distH = 6.25 / tanHalfFov;
+          const distW = 5.55 / (tanHalfFov * safeAspect);
+          galleryPosX = 0.0;
+          galleryPosY = 5.5;
+          galleryPosZ = Math.max(distH, distW);
+          galleryTgtY = 5.0;
+        } else {
+          const distH = 3.05 / tanHalfFov;
+          const distW = 3.35 / (tanHalfFov * safeAspect);
+          galleryPosX = 0.42;
+          galleryPosY = 2.75;
+          galleryPosZ = Math.max(11.4, distH, distW);
+          galleryTgtY = 2.15;
+        }
+
+        // Convex blend across overview -> close-up -> exploded gallery -> return to exact overview
+        const baseWeight = Math.max(0, 1 - tl.zoomMix - tl.galleryCamMix);
+        const mouseScale = staticOpen ? 0 : (1 - 0.55 * tl.zoomMix) * (1 - 0.85 * tl.galleryCamMix);
+        const mx = parallaxCurrent.x * mouseScale;
+        const my = parallaxCurrent.y * mouseScale;
+
+        camera.position.set(
+          baseHeroCamPos.x * baseWeight + closePosX * tl.zoomMix + galleryPosX * tl.galleryCamMix + mx * 0.42,
+          baseHeroCamPos.y * baseWeight + closePosY * tl.zoomMix + galleryPosY * tl.galleryCamMix - my * 0.16,
+          baseHeroCamPos.z * baseWeight + closePosZ * tl.zoomMix + galleryPosZ * tl.galleryCamMix,
+        );
+        controls.target.set(
+          baseHeroTarget.x * baseWeight + closeTgtX * tl.zoomMix + galleryTgtX * tl.galleryCamMix,
+          baseHeroTarget.y * baseWeight + closeTgtY * tl.zoomMix + galleryTgtY * tl.galleryCamMix,
+          baseHeroTarget.z * baseWeight + closeTgtZ * tl.zoomMix + galleryTgtZ * tl.galleryCamMix,
+        );
+
+        // Back wall grows the least (stays far back) and fades out before reaching menu
+        wordmarkContainer.position.x = baseWordmarkPos.x - mx * 0.08;
+        wordmarkContainer.position.y = baseWordmarkPos.y + my * 0.04;
+        if (heroWordmarkHandle) {
+          heroWordmarkHandle.setOpacity(tl.wordmarkOpacity);
+        }
+
+        // Deep background bokeh softens softly during close/exploded gallery states
+        if (heroBokeh) {
+          heroBokeh.group.position.x = -mx * 0.22;
+          heroBokeh.group.position.y = my * 0.10;
+          heroBokeh.setOpacityScale(1 - 0.46 * (tl.zoomMix + tl.galleryCamMix));
+        }
+
+        linksGroup.visible = tl.linksVisible;
+        infiniteFloor.receiveShadow = tl.layoutMix < 0.05;
+
+        const nodesById = new Map(propsRef.current.nodes.map((n) => [n.id, n]));
+
+        if (tl.inExplodedGallery || staticOpen) {
+          // Position every hero node smoothly between cluster home and its clean drafting slot
+          for (const spec of HERO_COMPONENT_SPECS) {
+            const handle = nodeHandles.get(spec.nodeId);
+            const nodeData = nodesById.get(spec.nodeId);
+            if (!handle || !nodeData) continue;
+
+            const isVisibleInSlice = tl.activeSet.has(spec.nodeId);
+            handle.group.visible = isVisibleInSlice;
+
+            let targetX = 0;
+            let targetY = 0;
+            let targetZ = 0;
+            if (layoutMode === 'matrix4x2') {
+              const col = spec.slotIndex % 4;
+              const row = Math.floor(spec.slotIndex / 4);
+              targetX = (col - 1.5) * 5.2;
+              targetY = row === 0 ? 5.15 : 0.0;
+              targetZ = 0;
+            } else if (layoutMode === 'paged2x2') {
+              const localIdx = spec.slotIndex % 4;
+              const col = localIdx % 2;
+              const row = Math.floor(localIdx / 2);
+              targetX = (col - 0.5) * 4.8;
+              targetY = row === 0 ? 5.1 : 0.0;
+              targetZ = 0;
+            } else {
+              targetX = 0;
+              targetY = 0;
+              targetZ = 0;
+            }
+
+            handle.group.position.set(
+              THREE.MathUtils.lerp(nodeData.position.x, targetX, tl.layoutMix),
+              THREE.MathUtils.lerp(0, targetY, tl.layoutMix),
+              THREE.MathUtils.lerp(nodeData.position.z, targetZ, tl.layoutMix),
+            );
+
+            // Lift real sub-assemblies cleanly (stone plinth stays anchored on its tier!)
+            const maxOrder = Math.max(0, ...spec.parts.map((pt) => pt.order));
+            for (const part of handle.explodedParts) {
+              if (!part.partGroup) {
+                part.object.position.y = part.baseY;
+                continue;
+              }
+              let matchedLift = 0;
+              for (const ptSpec of spec.parts) {
+                const gIdx = ptSpec.groups.indexOf(part.partGroup);
+                if (gIdx !== -1) {
+                  const st = evaluatePartWithinPhase(ptSpec.order, maxOrder, tl.localPhaseT, staticOpen);
+                  const maxOff = ptSpec.maxOffsetsY[gIdx] ?? ptSpec.maxOffsetsY[0] ?? 0;
+                  matchedLift = st.lift * maxOff;
+                  break;
+                }
+              }
+              part.object.position.y = part.baseY + matchedLift;
+            }
+          }
+
+          // Update OrbitControls & camera world matrices BEFORE projecting 3D anchors to CSS pixels
+          controls.update();
+          camera.updateMatrixWorld(true);
+
+          const overlays: ProjectedComponentOverlay[] = [];
+          const _anchor = new THREE.Vector3();
+
+          for (const spec of HERO_COMPONENT_SPECS) {
+            const handle = nodeHandles.get(spec.nodeId);
+            if (!handle || !handle.group.visible) continue;
+            handle.group.updateMatrixWorld(true);
+
+            const maxOrder = Math.max(0, ...spec.parts.map((pt) => pt.order));
+            // Project component title directly above top exploded piece
+            _anchor.set(
+              handle.group.position.x,
+              handle.group.position.y + spec.topHeight + (layoutMode === 'single' ? 0.52 : 0.42),
+              handle.group.position.z,
+            );
+            _anchor.project(camera);
+            const titleX = (_anchor.x * 0.5 + 0.5) * w;
+            const titleY = (-_anchor.y * 0.5 + 0.5) * h;
+
+            const partOverlays: ProjectedExplodedPartOverlay[] = [];
+            for (const ptSpec of spec.parts) {
+              const st = evaluatePartWithinPhase(ptSpec.order, maxOrder, tl.localPhaseT, staticOpen);
+              const avgMaxOff =
+                ptSpec.maxOffsetsY.reduce((sum, v) => sum + v, 0) / Math.max(1, ptSpec.maxOffsetsY.length);
+              const localX = ptSpec.side === 'right' ? ptSpec.anchorRadiusX : -ptSpec.anchorRadiusX;
+              const localY = ptSpec.anchorBaseY + st.lift * avgMaxOff;
+              _anchor.set(
+                handle.group.position.x + localX,
+                handle.group.position.y + localY,
+                handle.group.position.z,
+              );
+              _anchor.project(camera);
+              partOverlays.push({
+                key: `${spec.nodeId}:${ptSpec.id}`,
+                label: ptSpec.label,
+                anchorX: (_anchor.x * 0.5 + 0.5) * w,
+                anchorY: (-_anchor.y * 0.5 + 0.5) * h,
+                side: ptSpec.side,
+                opacity: st.labelOpacity,
+              });
+            }
+
+            overlays.push({
+              nodeId: spec.nodeId,
+              title: spec.title,
+              role: spec.role,
+              titleX,
+              titleY,
+              opacity: tl.titleOpacity,
+              mode: layoutMode,
+              parts: partOverlays,
+            });
+          }
+
+          const meta: ExplodedGalleryMeta = {
+            mode: layoutMode,
+            pageLabel: tl.pageLabel,
+            opacity: tl.pageLabelOpacity,
+          };
+          window.dispatchEvent(
+            new CustomEvent<{ overlays: ProjectedComponentOverlay[]; meta: ExplodedGalleryMeta }>(
+              'monolith:exploded-overlays',
+              { detail: { overlays, meta } },
+            ),
+          );
+        } else {
+          // Restore all 8 nodes to their exact home cluster positions and visibility
+          for (const spec of HERO_COMPONENT_SPECS) {
+            const handle = nodeHandles.get(spec.nodeId);
+            const nodeData = nodesById.get(spec.nodeId);
+            if (!handle || !nodeData) continue;
+            handle.group.visible = true;
+            handle.group.position.set(nodeData.position.x, 0, nodeData.position.z);
+            if (Math.abs(currentExploded) < 0.01) {
+              for (const part of handle.explodedParts) {
+                part.object.position.y = part.baseY;
+              }
+            }
+          }
+          window.dispatchEvent(
+            new CustomEvent<{ overlays: ProjectedComponentOverlay[]; meta: ExplodedGalleryMeta }>(
+              'monolith:exploded-overlays',
+              { detail: { overlays: [], meta: { mode: layoutMode, pageLabel: '', opacity: 0 } } },
+            ),
+          );
+        }
+      }
+
       const hasPackets = updatePackets(nowMs);
       if (hasPackets) needsMore = true;
 
@@ -569,9 +1044,10 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       frameId = requestAnimationFrame(tickFrame);
     }
 
-    // Cancel camera glide as soon as user interacts
+    // Cancel camera glide and parallax as soon as user interacts directly with orbit controls
     const onControlStart = () => {
       cameraGoal = null;
+      heroParallaxActive = false;
     };
     const onControlChange = () => {
       requestRender();
@@ -675,6 +1151,19 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (propsRef.current.isLandingHero && propsRef.current.cameraPreset === 'overview') {
+        const nextCam = computeLandingOverview(w / h);
+        camera.position.set(...nextCam.pos);
+        controls.target.set(...nextCam.target);
+        cameraGoal = null;
+        controls.update();
+        layoutHeroWordmark();
+        if (!renderBusy) {
+          renderer.render(scene, camera);
+        }
+      } else if (propsRef.current.isLandingHero) {
+        layoutHeroWordmark();
+      }
       requestRender();
     };
 
@@ -686,6 +1175,33 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       setContextLost(false);
       requestRender();
     };
+
+    const onHeroPointerMove = (e: PointerEvent) => {
+      if (!isHero || !heroParallaxActive) return;
+      const prefersReduced =
+        typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (prefersReduced) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+      parallaxTarget.x = Math.max(-1, Math.min(1, nx));
+      parallaxTarget.y = Math.max(-1, Math.min(1, ny));
+      requestRender();
+    };
+
+    const onHeroScrollSync = () => {
+      if (!isHero) return;
+      if (propsRef.current.cameraPreset === 'overview') {
+        heroParallaxActive = true;
+      }
+      requestRender();
+    };
+
+    if (isHero) {
+      window.addEventListener('pointermove', onHeroPointerMove, { passive: true });
+      window.addEventListener('monolith:hero-scroll', onHeroScrollSync);
+    }
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
@@ -700,7 +1216,10 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       syncScene,
       triggerCameraPreset: (preset: CameraPresetId) => {
         const map = propsRef.current.isLandingHero ? LANDING_PRESETS : CAMERA_PRESETS;
-        let targetPreset = map[preset];
+        let targetPreset =
+          propsRef.current.isLandingHero && preset === 'overview'
+            ? computeLandingOverview(Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight))
+            : map[preset];
         if (preset === 'focus' && propsRef.current.focusNodeId) {
           const targetNode = propsRef.current.nodes.find((n) => n.id === propsRef.current.focusNodeId);
           if (targetNode) {
@@ -716,9 +1235,11 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
           controls.target.set(...targetPreset.target);
           cameraGoal = null;
           controls.update();
+          layoutHeroWordmark();
           requestRender();
         } else {
           cameraGoal = { pos: targetPreset.pos, target: targetPreset.target };
+          layoutHeroWordmark();
           requestRender();
         }
       },
@@ -737,6 +1258,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
 
     // Initial build & warm-up
     syncScene();
+    layoutHeroWordmark();
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -750,11 +1272,24 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);
       controls.dispose();
+      if (isHero) {
+        window.removeEventListener('pointermove', onHeroPointerMove);
+        window.removeEventListener('monolith:hero-scroll', onHeroScrollSync);
+      }
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      if (heroBokeh) {
+        wordmarkContainer.remove(heroBokeh.group);
+        heroBokeh.dispose();
+      }
+      if (heroWordmarkHandle) {
+        wordmarkContainer.remove(heroWordmarkHandle.group);
+        heroWordmarkHandle.dispose();
+        heroWordmarkHandle = null;
+      }
       for (const h of nodeHandles.values()) h.dispose();
       nodeHandles.clear();
       for (const item of linkMeshes) item.geo.dispose();
@@ -778,7 +1313,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
   // Sync topology, highlights, labels, and exploded factor
   useEffect(() => {
     apiRef.current?.syncScene();
-  }, [nodes, links, selectedNodeId, selectedNodeIds, linkStates, highlightedPath, errorNodeIds, connectSourceId, showLabels, explodedFactor]);
+  }, [nodes, links, selectedNodeId, selectedNodeIds, linkStates, highlightedPath, errorNodeIds, connectSourceId, showLabels, explodedFactor, forceStaticExploded, staticGalleryPage]);
 
   // Trigger packet animations when new packets arrive
   useEffect(() => {
@@ -825,7 +1360,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative h-full w-full overflow-hidden bg-[#F1EBE0]"
+      className={`relative h-full w-full overflow-hidden ${isLandingHero ? 'bg-[#0C0B0A]' : 'bg-[#F1EBE0]'}`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -833,10 +1368,24 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     >
       <div ref={mountRef} className="h-full w-full" />
       {contextLost && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#F1EBE0] p-8 text-center">
-          <div className="max-w-md border border-[#D9CFC0] bg-[#FAF7F2] p-6">
-            <h3 className="text-lg font-semibold text-[#111110]">3D Viewport Unavailable</h3>
-            <p className="mt-2 text-sm leading-relaxed text-[#5C574F]">
+        <div
+          className={`absolute inset-0 flex items-center justify-center p-8 text-center ${
+            isLandingHero ? 'bg-[#0C0B0A]' : 'bg-[#F1EBE0]'
+          }`}
+        >
+          <div
+            className={`max-w-md border p-6 ${
+              isLandingHero ? 'border-[#26221D] bg-[#141210]' : 'border-[#D9CFC0] bg-[#FAF7F2]'
+            }`}
+          >
+            <h3 className={`text-lg font-semibold ${isLandingHero ? 'text-[#F3ECE1]' : 'text-[#111110]'}`}>
+              3D Viewport Unavailable
+            </h3>
+            <p
+              className={`mt-2 text-sm leading-relaxed ${
+                isLandingHero ? 'text-[#B7AC9C]' : 'text-[#5C574F]'
+              }`}
+            >
               WebGL context could not be initialized in this browser environment. All topology editing, evals,
               telemetry inspection, and configuration exports remain active in the workspace panels.
             </p>
