@@ -18,6 +18,9 @@ export interface McpSceneCanvasProps {
   nodes: McpNode[];
   links: McpLink[];
   selectedNodeId?: string | null;
+  selectedNodeIds?: string[];
+  focusNodeId?: string | null;
+  linkStates?: Record<string, 'healthy' | 'warning' | 'error' | 'inactive'>;
   highlightedPath?: string[];
   errorNodeIds?: string[];
   activePackets?: ActivePacket[];
@@ -28,17 +31,18 @@ export interface McpSceneCanvasProps {
   connectSourceId?: string | null;
   showLabels?: boolean;
   isLandingHero?: boolean;
-  onSelectNode?: (nodeId: string | null) => void;
+  onSelectNode?: (nodeId: string | null, additive?: boolean) => void;
   onMoveNode?: (nodeId: string, pos: { x: number; z: number }) => void;
   onConnectNode?: (targetNodeId: string) => void;
   onDropComponent?: (payload: DragPayload, pos: { x: number; z: number }) => void;
 }
 
 const CAMERA_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; target: [number, number, number] }> = {
-  overview: { pos: [10.4, 9.2, 13.8], target: [0.0, 0.4, 0.35] },
-  front: { pos: [0.2, 4.4, 14.2], target: [0.2, 0.8, 0] },
-  top: { pos: [0.2, 17.5, 0.4], target: [0.2, 0, 0] },
+  overview: { pos: [12.4, 10.6, 16.6], target: [0.3, 0.35, 0.25] },
+  front: { pos: [0.2, 4.4, 15.8], target: [0.2, 0.8, 0] },
+  top: { pos: [0.2, 19.0, 0.4], target: [0.2, 0, 0] },
   detail: { pos: [4.8, 3.8, 5.4], target: [0.5, 0.75, -0.3] },
+  focus: { pos: [4.2, 3.6, 4.8], target: [0, 0.7, 0] },
 };
 
 const LANDING_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; target: [number, number, number] }> = {
@@ -46,6 +50,7 @@ const LANDING_PRESETS: Record<CameraPresetId, { pos: [number, number, number]; t
   front: { pos: [-1.5, 4.0, 14.2], target: [-1.5, 0.8, 0] },
   top: { pos: [-1.2, 17.5, 0.6], target: [-1.2, 0, 0] },
   detail: { pos: [3.2, 3.0, 4.6], target: [0.0, 0.85, 0] },
+  focus: { pos: [3.2, 3.0, 4.6], target: [0.0, 0.85, 0] },
 };
 
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -78,6 +83,9 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
   nodes,
   links,
   selectedNodeId = null,
+  selectedNodeIds = [],
+  focusNodeId = null,
+  linkStates = {},
   highlightedPath = [],
   errorNodeIds = [],
   activePackets = [],
@@ -102,6 +110,9 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     nodes,
     links,
     selectedNodeId,
+    selectedNodeIds,
+    focusNodeId,
+    linkStates,
     highlightedPath,
     errorNodeIds,
     activePackets,
@@ -120,6 +131,9 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
     nodes,
     links,
     selectedNodeId,
+    selectedNodeIds,
+    focusNodeId,
+    linkStates,
     highlightedPath,
     errorNodeIds,
     activePackets,
@@ -374,9 +388,16 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
         const curve = buildCurve(link.sourceId, link.targetId);
         if (!curve) continue;
         const isHighlighted = activePairs.has(`${link.sourceId}->${link.targetId}`);
-        const radius = isHighlighted ? 0.055 : 0.032;
+        const lState = propsRef.current.linkStates[link.id];
+        const radius = isHighlighted ? 0.055 : link.breakpoint ? 0.048 : 0.032;
         const geo = new THREE.TubeGeometry(curve, 22, radius, 8, false);
-        const mesh = new THREE.Mesh(geo, isHighlighted ? mats.conduitActive : mats.conduitIdle);
+        const mat =
+          lState === 'error'
+            ? mats.conduitError
+            : isHighlighted
+              ? mats.conduitActive
+              : mats.conduitIdle;
+        const mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = !isSoftwareGl;
         mesh.receiveShadow = true;
         linksGroup.add(mesh);
@@ -388,10 +409,14 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       const {
         nodes: currentNodes,
         selectedNodeId: selId,
+        selectedNodeIds: selIds,
         errorNodeIds: errIds,
         connectSourceId: connSrc,
         showLabels: labelsVisible,
       } = propsRef.current;
+
+      const selectedSet = new Set(selIds);
+      if (selId) selectedSet.add(selId);
 
       const nextIds = new Set(currentNodes.map((n) => n.id));
       for (const [id, handle] of nodeHandles.entries()) {
@@ -415,7 +440,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
         }
         handle.labelMesh.visible = labelsVisible;
         handle.updateStatus({
-          selected: node.id === selId || node.id === connSrc,
+          selected: selectedSet.has(node.id) || node.id === connSrc,
           error: errorSet.has(node.id),
           disabled: !node.enabled,
           title: node.name,
@@ -626,7 +651,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
             z: handle.group.position.z,
           });
         } else {
-          propsRef.current.onSelectNode?.(finishedId);
+          propsRef.current.onSelectNode?.(finishedId, e.shiftKey);
         }
         requestRender();
         return;
@@ -639,7 +664,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       if (propsRef.current.interactionMode === 'connect' && hitId) {
         propsRef.current.onConnectNode?.(hitId);
       } else {
-        propsRef.current.onSelectNode?.(hitId);
+        propsRef.current.onSelectNode?.(hitId, e.shiftKey);
       }
     };
 
@@ -675,8 +700,18 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
       syncScene,
       triggerCameraPreset: (preset: CameraPresetId) => {
         const map = propsRef.current.isLandingHero ? LANDING_PRESETS : CAMERA_PRESETS;
-        const targetPreset = map[preset];
-        if (isSoftwareGl) {
+        let targetPreset = map[preset];
+        if (preset === 'focus' && propsRef.current.focusNodeId) {
+          const targetNode = propsRef.current.nodes.find((n) => n.id === propsRef.current.focusNodeId);
+          if (targetNode) {
+            targetPreset = {
+              pos: [targetNode.position.x + 3.6, 3.3, targetNode.position.z + 4.4],
+              target: [targetNode.position.x, 0.7, targetNode.position.z],
+            };
+          }
+        }
+        const prefersReduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        if (isSoftwareGl || prefersReduced) {
           camera.position.set(...targetPreset.pos);
           controls.target.set(...targetPreset.target);
           cameraGoal = null;
@@ -743,7 +778,7 @@ export const McpSceneCanvas: React.FC<McpSceneCanvasProps> = ({
   // Sync topology, highlights, labels, and exploded factor
   useEffect(() => {
     apiRef.current?.syncScene();
-  }, [nodes, links, selectedNodeId, highlightedPath, errorNodeIds, connectSourceId, showLabels, explodedFactor]);
+  }, [nodes, links, selectedNodeId, selectedNodeIds, linkStates, highlightedPath, errorNodeIds, connectSourceId, showLabels, explodedFactor]);
 
   // Trigger packet animations when new packets arrive
   useEffect(() => {

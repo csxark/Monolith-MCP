@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>/?section=overview</loc></url>
+  <url><loc>/?section=studio</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-playground</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-server-visualizer</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-protocol-testing</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-server-registry</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-observability</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-evaluation-framework</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-architecture-templates</loc></url>
+  <url><loc>/?section=docs&amp;doc=mcp-security-testing</loc></url>
+</urlset>
