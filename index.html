@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Monolith MCP – 3D MCP Server Visualizer &amp; Playground</title>
+    <meta
+      name="description"
+      content="Design, test, and inspect Model Context Protocol servers in an interactive 3D playground. Drag and drop components, run real-time evals, inspect telemetry, and export configs."
+    />
+    <meta
+      name="keywords"
+      content="MCP server visualizer, Model Context Protocol, 3D MCP playground, JSON-RPC telemetry, MCP evals, export mcp.json, AI agent architecture"
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#F4EFE6" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Monolith MCP" />
+    <meta property="og:title" content="Monolith MCP – 3D MCP Server Visualizer &amp; Playground" />
+    <meta
+      property="og:description"
+      content="Design, test, and inspect Model Context Protocol servers in an interactive 3D playground. Drag and drop components, run real-time evals, inspect telemetry, and export configs."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Monolith MCP – 3D MCP Server Visualizer &amp; Playground" />
+    <meta
+      name="twitter:description"
+      content="Interactive 3D Model Context Protocol architecture visualizer with drag-and-drop components, live evals, JSON-RPC telemetry, and exportable configurations."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Monolith MCP",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "All",
+        "description": "Design, test, and inspect Model Context Protocol (MCP) servers in an interactive 3D playground with drag-and-drop components, real-time evaluation suites, telemetry traces, and exportable configurations.",
+        "featureList": [
+          "Interactive 3D MCP topology canvas with smooth camera controls",
+          "Drag-and-drop host, router, tool, resource, prompt, transport, guardrail, and eval components",
+          "Real-time JSON-RPC 2.0 request testing and schema validation",
+          "Automated evaluation suite runner with pass/fail assertions",
+          "Latency, payload size, and token footprint telemetry inspector",
+          "Exportable mcp.json, TypeScript SDK server scaffold, YAML manifest, and topology JSON"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "What is a 3D MCP server visualizer?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Monolith MCP renders Model Context Protocol architectures—hosts, protocol routers, tool servers, resource vaults, prompt registries, transports, guardrails, and evaluation probes—as interactive 3D hardware modules connected by live conduit paths."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I test MCP tools and run evaluations directly in the playground?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. You can execute deterministic JSON-RPC 2.0 calls (tools/call, resources/read, prompts/get, and initialize), validate arguments against each tool schema, watch packets traverse the exact 3D graph path, and run editable eval suites with latency and output assertions."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Which configuration formats can I export?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "You can copy or download standard mcp.json client configurations, a TypeScript @modelcontextprotocol/sdk server scaffold (server.ts), a declarative deployment manifest (manifest.yaml), and a full importable 3D topology snapshot (topology.json)."
+            }
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body class="bg-[#F5F0E8] text-[#111110] antialiased selection:bg-[#111110] selection:text-[#F5F0E8]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

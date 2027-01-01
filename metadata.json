@@ -1,0 +1,6 @@
+{
+  "name": "Monolith MCP",
+  "description": "Interactive 3D Model Context Protocol server visualizer, real-time drag-and-drop playground, evaluation suite runner, telemetry inspector, and configuration exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
